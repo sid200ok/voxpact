@@ -1,0 +1,77 @@
+# VoxPact
+
+**Voice-first, multilingual open agentic web.** Speak in your language; agents discover,
+negotiate and book across websites in your browser, on your own LLM key, only with your consent.
+
+Built for the [Cognizant Open Agentic Web Challenge](https://cognizant-agenticweb.devpost.com/),
+conforming to the [Worldwide Agentic Web MVP specification](https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/worldwide_agentic_web_mvp_spec.md) (Profile 0.3).
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-sid200ok-ea4aaa)](https://github.com/sponsors/sid200ok)
+
+## What is here
+
+| Path | Purpose |
+|------|---------|
+| `sites/creator/` | Voice-first creator portfolio + booking page. Publishes its agent network as public JSON, runs it in the visitor's browser, exposes page operations as schema-validated site actions. |
+| `sites/brand/` | Peer campaign desk. Discovers and calls the creator's network by URL after explicit visitor consent; the peer network runs locally in the caller's browser. |
+| `packages/voxpact-voice/` | Reusable, dependency-free Web Speech kit (hi-IN / en-IN): STT, TTS, ARIA live regions, typing fallback. Voice proposes; the human confirms irreversible actions. |
+| `docs/` | Research, conformance notes, design decisions. |
+
+## Principles
+
+- Agent networks are **public data** (resolved JSON), not server code.
+- Execution happens **in the visitor's browser**; the site pays nothing for LLM calls.
+- **BYOK**: the visitor picks the router/model/key (hosted Otari by default, OpenRouter one-click). The key never leaves the browser and is never sent to peer sites.
+- **Consent before contact**: every third-party origin is approved on a card before any request.
+- Writes are schema-validated; irreversible actions require a confirmation the runtime owns.
+
+## Local development
+
+Requires Node.js 22+ and a POSIX shell (Linux/macOS/WSL).
+
+```bash
+# 1. Fetch the reference repo (gitignored; provides the runtime, skill and test scripts)
+git clone https://github.com/cognizant-ai-labs/agentic-web.git vendor/agentic-web
+
+# 2. Build + validate a site network (example: creator)
+node vendor/agentic-web/skills/agentify-website/scripts/build_network.mjs \
+  sites/creator/voxpact_creator.hocon --manifest sites/creator/agent-manifest.json --check
+
+# 3. Run tests
+node --test "sites/creator/tests/*.test.mjs"
+
+# 4. Serve both sites on TWO hostnames (loopback cookies ignore ports; hostnames keep keys separate)
+node vendor/agentic-web/skills/agentify-website/scripts/serve_site.mjs sites/creator --port 8080 --open-as 127.0.0.1
+node vendor/agentic-web/skills/agentify-website/scripts/serve_site.mjs sites/brand   --port 8081 --open-as localhost
+
+# 5. Check the cross-site link
+node vendor/agentic-web/skills/agentify-website/scripts/check_partner.mjs \
+  http://127.0.0.1:8080/voxpact_creator --origin http://localhost:8081
+```
+
+Use an API key with a low spending limit for local demos.
+
+## Browser support & privacy
+
+- Full voice experience: Chrome / Edge. Safari: partial speech-recognition support. Firefox: typing fallback.
+- The assistant sends your messages and the page data it reads to **your chosen LLM provider**.
+- Speech recognition uses the browser's speech service (in Chrome, audio is processed by Google's servers).
+- Your API key stays in origin-scoped browser storage and is attached only to requests to your selected router.
+
+## Roadmap
+
+1. Creator site: page + actions + two-agent network + tests
+2. `voxpact-voice` kit integration
+3. Brand peer site + bridge linking + cross-site checks
+4. Spec section-6 interoperability checklist (incl. private-context and failure-path demos)
+5. Public HTTPS hosting with CORS on public agent artifacts + strict CSP
+6. Community: list both sites in the official Agentic Websites directory; publish the voice kit
+
+## License
+
+Apache-2.0 — Copyright 2026 Siddhant Kumar. See [LICENSE](LICENSE).
+
+## Sponsor
+
+If this project helps you, consider [sponsoring on GitHub](https://github.com/sponsors/sid200ok).

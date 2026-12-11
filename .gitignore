@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Reference clone (fetch separately; see README)
+vendor/
+
+# Environment & logs
+.env*
+!.env.example
+*.log
+*.tmp
+tmp/
+.cache/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# OS noise
+.DS_Store
+Thumbs.db
