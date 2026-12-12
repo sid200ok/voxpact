@@ -57,6 +57,12 @@ Skill: `skills/agentify-website/` in the reference repo (Node 22+). Steps:
 7. Test: `build_network.mjs --check`, `node --test "<out>/tests/*.test.mjs"` (quote the glob), serve with `serve_site.mjs`, verify partners with `check_partner.mjs` (with `--origin`, and self-check without).
 8. Report layout, network URL, tools/effects, partner reach, limits, hosting headers.
 
+serve_site.mjs flags (verified from source): `--host` (default 127.0.0.1), `--port`
+(default 8080; 0 = any free port; exits with an error if the port is taken), `--open-as`
+(hostname shown in the printed URL), `--log <file>` (one JSON line per request: method,
+path, status, Origin, whether Authorization was sent, cookie names — no header values).
+The request log is the evidence artifact for §6 check 5 (key never reaches the peer).
+
 Known runtime limits to document: write actions run without a prior dialog; all agents see all website_* tools; partner calls max 4/message, 1/partner; consent card shows ~140 chars of the request; provider must allow browser CORS; network file (incl. instructions) is public.
 
 ## (d) LLM providers
@@ -67,7 +73,10 @@ Known runtime limits to document: write actions run without a prior dialog; all 
 | OpenRouter | `https://openrouter.ai/api/v1` | Browser CORS; OAuth connect; free models have rate limits and provider data-retention caveats |
 | OpenAI / Anthropic / self-hosted LiteLLM / Ollama | per providers doc | Anthropic needs org browser allowance; Ollama for local only |
 
-Security: on loopback hosts the runtime mirrors the key profile to a host cookie (cookies ignore ports) — serve linked sites on different hostnames and use low-spend-limit keys. In production: HTTPS, strict CSP, minimal third-party scripts.
+Security: on loopback hosts the runtime mirrors the key profile to a host cookie for
+180 days (cookies ignore ports) — serve linked sites on different hostnames
+(127.0.0.1 vs localhost) and use low-spend-limit keys. In production: HTTPS, minimal
+third-party scripts, restrictive CSP where the host allows it.
 
 ## (e) Static hosting + headers
 
@@ -75,7 +84,20 @@ Serve with `Access-Control-Allow-Origin: *`: `agent-manifest.json`, `<network>.n
 `/runtime/sandbox-worker.js`: `Content-Security-Policy: default-src 'none'; script-src blob:; connect-src 'none'; worker-src 'none'`.
 Do NOT send X-Frame-Options / frame-ancestors on `bridge/`.
 Main page CSP: trusted-types (`agentify-website`), `connect-src 'self' <router> <peers>`, `frame-src 'self' <peers>`.
-Cloudflare Pages supports per-path headers via a `_headers` file. Before deploying: replace every localhost peer reference (agent `tools`, `link_labels`, `allowed_peers`, bridge `callerOrigins`) with production origins, rebuild, re-check.
+
+Chosen host: **GitHub Pages**, two distinct origins:
+- Creator: org repo `voxpact/voxpact.github.io` → `https://voxpact.github.io/`
+- Brand: user repo `sid200ok/voxpact-brand` (project Pages) → `https://sid200ok.github.io/voxpact-brand/`
+
+Verified host behavior: GitHub Pages serves ALL public content with
+`Access-Control-Allow-Origin: *` by default and provides no way to customize response
+headers (https://github.com/orgs/community/discussions/157852,
+https://github.com/orgs/community/discussions/54257). Consequences:
+- The spec's CORS requirement for public agent artifacts is satisfied automatically, on every path (subpaths included).
+- No X-Frame-Options is sent, so the bridge iframe loads.
+- The sandbox-worker CSP header cannot be sent → this project ships no coded-tool bundles (optional per spec), so the worker is unused.
+- Main-page CSP hardening is applied via `<meta http-equiv="Content-Security-Policy">` where feasible (frame-ancestors is not expressible in meta; not needed here).
+- If header control becomes necessary later, a CDN/proxy layer or an alternative static host with per-path headers is the fallback.
 
 ## (f) VoxPact design decisions
 
@@ -84,8 +106,9 @@ Cloudflare Pages supports per-path headers via a `_headers` file. Before deployi
 - Brand network `voxpact_brand`: front `voxpact_brand_assistant`; partner tool = creator network URL; `allowed_peers` = creator origin only; shared read `get_creator_state` via bridge with exact brand origin; shared write `book_slot` confirmed in the creator site's own window.
 - Voice policy v1: STT/TTS (hi-IN, en-IN) fills inputs and opens dialogs; irreversible confirmation is a physical click. Typing fallback everywhere; ARIA live regions.
 - Privacy copy: chat + page data go to the visitor's chosen LLM provider; Chrome speech recognition audio is processed by the browser vendor's speech service.
-- Test plan additions: sly_data non-leakage demo; negative paths (malformed network fixture, composition cycle, over-budget request, denied origin) with visible fail-closed errors.
-- Origins: local `http://127.0.0.1:8080` (creator), `http://localhost:8081` (brand); production `https://voxpact.pages.dev`, `https://voxpact-brands.pages.dev`.
+- Test plan additions: sly_data non-leakage demo; negative paths (malformed network fixture, composition cycle, over-budget request, denied origin) with visible fail-closed errors; Authorization-absence proof from serve_site request logs.
+- Origins: production `https://voxpact.github.io` (creator) and `https://sid200ok.github.io/voxpact-brand` (brand). Committed sources always carry production origins.
+- Dynamic ports: no project process binds a fixed port. The `tools/voxpact` CLI allocates free ports at each start, copies the sites into a gitignored `.dev/` overlay, rewrites peer origins to the local dynamic URLs in the copies, rebuilds networks there, and serves them (creator opened as 127.0.0.1, brand as localhost). This keeps published artifacts stable while local origins change every run.
 
 ## References
 
@@ -94,4 +117,6 @@ Cloudflare Pages supports per-path headers via a `_headers` file. Before deployi
 - https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/worldwide_agentic_web_mvp_spec.md
 - https://github.com/cognizant-ai-labs/agentic-web/tree/main/skills/agentify-website
 - https://github.com/cognizant-ai-labs/agentic-web/tree/main/docs/providers
+- https://github.com/orgs/community/discussions/157852
+- https://github.com/orgs/community/discussions/54257
 - https://otari.ai/
