@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# voxpact — local process manager for the two linked VoxPact sites.
+# Every server gets a dynamically allocated free port (never a fixed port).
+# Creator is opened as 127.0.0.1 and brand as localhost, because browser
+# cookies ignore ports: different hostnames keep the two sites' keys apart.
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+SKILL="$ROOT/vendor/agentic-web/skills/agentify-website"
+DEV="$ROOT/.dev"
+RUN="$DEV/run"
+LOGS="$DEV/logs"
+OVER="$DEV/sites"
+QUIET="${VOXPACT_QUIET:-0}"
+
+PROD_CREATOR="https://voxpact.github.io"
+PROD_BRAND="https://sid200ok.github.io/voxpact-brand"
+
+SITES=(creator brand)
+
+say() { [ "$QUIET" = "1" ] || printf '%s\n' "$*"; }
+err() { printf 'ERROR: %s\n' "$*" >&2; }
+
+browse_host() { case "$1" in creator) printf '127.0.0.1';; brand) printf 'localhost';; esac; }
+network_name() { case "$1" in creator) printf 'voxpact_creator';; brand) printf 'voxpact_brand';; esac; }
+
+free_port() {
+  node -e 'const n=require("net");const s=n.createServer();s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>console.log(p));});'
+}
+
+alive() {
+  local f="$RUN/$1.pid"
+  [ -f "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null
+}
+
+health() {
+  node -e 'fetch(process.argv[1]).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' "$1" >/dev/null 2>&1
+}
+
+prepare_overlay() { # site local_creator_base local_brand_base
+  local site="$1" lc="$2" lb="$3"
+  local src="$ROOT/sites/$site" dst="$OVER/$site"
+  rm -rf "$dst"
+  mkdir -p "$OVER"
+  cp -R "$src" "$dst"
+  # Rewrite peer origins in the local copies only; committed sources keep
+  # production origins. Generated files are rebuilt, never hand-edited.
+  local f
+  while IFS= read -r -d '' f; do
+    if [ -n "$lc" ]; then sed -i "s|$PROD_CREATOR|$lc|g" "$f"; fi
+    if [ -n "$lb" ]; then sed -i "s|$PROD_BRAND|$lb|g" "$f"; fi
+  done < <(find "$dst" -type f \( -name '*.js' -o -name '*.json' -o -name '*.hocon' -o -name '*.html' -o -name '*.css' -o -name '*.md' \) -not -path '*/runtime/*' -not -path '*/node_modules/*' -print0)
+  local hocon="$dst/$(network_name "$site").hocon"
+  if [ -f "$hocon" ] && [ -f "$dst/agent-manifest.json" ]; then
+    if ! node "$SKILL/scripts/build_network.mjs" "$hocon" --manifest "$dst/agent-manifest.json" >"$LOGS/$site.build.log" 2>&1; then
+      err "[$site] network build failed — see $LOGS/$site.build.log"
+      return 1
+    fi
+  fi
+}
+
+launch() { # site port
+  local site="$1" port="$2" bh url pid ok try i
+  bh="$(browse_host "$site")"
+  for try in 1 2 3; do
+    nohup node "$SKILL/scripts/serve_site.mjs" "$OVER/$site" \
+      --host 127.0.0.1 --port "$port" --open-as "$bh" \
+      --log "$LOGS/$site.requests.jsonl" >"$LOGS/$site.log" 2>&1 &
+    pid=$!
+    printf '%s\n' "$pid" >"$RUN/$site.pid"
+    url="http://$bh:$port/"
+    ok=0
+    for i in $(seq 1 30); do
+      if ! kill -0 "$pid" 2>/dev/null; then break; fi
+      if health "$url"; then ok=1; break; fi
+      sleep 0.2
+    done
+    if [ "$ok" = "1" ]; then
+      printf '%s\n' "$port" >"$RUN/$site.port"
+      printf '%s\n' "$url" >"$RUN/$site.url"
+      say "[$site] running (pid $pid) -> $url"
+      return 0
+    fi
+    kill "$pid" 2>/dev/null || true
+    rm -f "$RUN/$site.pid"
+    port="$(free_port)"
+  done
+  err "[$site] failed to start — see $LOGS/$site.log"
+  return 1
+}
+
+cmd_start() {
+  if [ ! -d "$SKILL" ]; then
+    err "reference repo missing. Run: git clone https://github.com/cognizant-ai-labs/agentic-web.git $ROOT/vendor/agentic-web"
+    return 1
+  fi
+  mkdir -p "$RUN" "$LOGS" "$OVER"
+  local s pc="" pb=""
+  for s in "${SITES[@]}"; do
+    if alive "$s"; then continue; fi
+    if [ ! -f "$ROOT/sites/$s/index.html" ]; then
+      say "[$s] not built yet (sites/$s/index.html missing) — skipped"
+      continue
+    fi
+    case "$s" in
+      creator) pc="$(free_port)";;
+      brand) pb="$(free_port)";;
+    esac
+  done
+  local lc="" lb=""
+  if alive creator; then lc="$(cat "$RUN/creator.url")"; lc="${lc%/}";
+  elif [ -n "$pc" ]; then lc="http://127.0.0.1:$pc"; fi
+  if alive brand; then lb="$(cat "$RUN/brand.url")"; lb="${lb%/}";
+  elif [ -n "$pb" ]; then lb="http://localhost:$pb"; fi
+  for s in "${SITES[@]}"; do
+    if alive "$s"; then
+      say "[$s] already running -> $(cat "$RUN/$s.url")"
+      continue
+    fi
+    local p=""
+    case "$s" in creator) p="$pc";; brand) p="$pb";; esac
+    if [ -z "$p" ]; then continue; fi
+    if ! prepare_overlay "$s" "$lc" "$lb"; then continue; fi
+    if ! launch "$s" "$p"; then continue; fi
+  done
+  cmd_status
+}
+
+cmd_stop() {
+  local s f pid i
+  for s in "${SITES[@]}"; do
+    f="$RUN/$s.pid"
+    if [ -f "$f" ]; then
+      pid="$(cat "$f")"
+      if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+        for i in $(seq 1 15); do
+          if ! kill -0 "$pid" 2>/dev/null; then break; fi
+          sleep 0.2
+        done
+        if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
+        say "[$s] stopped"
+      else
+        say "[$s] was not running (cleaned stale pidfile)"
+      fi
+      rm -f "$f" "$RUN/$s.port" "$RUN/$s.url"
+    else
+      say "[$s] not running"
+    fi
+  done
+}
+
+cmd_status() {
+  local s state pid url
+  printf '%-8s %-10s %-8s %s\n' "SITE" "STATE" "PID" "URL"
+  for s in "${SITES[@]}"; do
+    if alive "$s"; then
+      state="running"; pid="$(cat "$RUN/$s.pid")"; url="$(cat "$RUN/$s.url" 2>/dev/null || printf '?')"
+    elif [ -f "$ROOT/sites/$s/index.html" ]; then
+      state="stopped"; pid="-"; url="-"
+    else
+      state="not built"; pid="-"; url="-"
+    fi
+    printf '%-8s %-10s %-8s %s\n' "$s" "$state" "$pid" "$url"
+  done
+}
+
+cmd_logs() {
+  local t="${1:-all}"
+  mkdir -p "$LOGS"
+  touch "$LOGS/creator.log" "$LOGS/brand.log"
+  case "$t" in
+    creator|brand) tail -n 60 -f "$LOGS/$t.log";;
+    all) tail -n 40 -f "$LOGS/creator.log" "$LOGS/brand.log";;
+    *) err "usage: voxpact logs [creator|brand]"; return 1;;
+  esac
+}
+
+AUTOSTART_BEGIN="# >>> voxpact autostart >>>"
+AUTOSTART_END="# <<< voxpact autostart <<<"
+
+cmd_enable() {
+  local rc="$HOME/.bashrc"
+  touch "$rc"
+  if grep -qF "$AUTOSTART_BEGIN" "$rc"; then
+    say "autostart already enabled"
+  else
+    {
+      printf '%s\n' "$AUTOSTART_BEGIN"
+      printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"'
+      printf '%s\n' 'if [ -x "$HOME/voxpact/tools/voxpact" ]; then VOXPACT_QUIET=1 "$HOME/voxpact/tools/voxpact" start >/dev/null 2>&1 || true; fi'
+      printf '%s\n' "$AUTOSTART_END"
+    } >>"$rc"
+    say "autostart enabled (runs 'voxpact start' when a WSL shell opens)"
+  fi
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$ROOT/tools/voxpact" "$HOME/.local/bin/voxpact"
+}
+
+cmd_disable() {
+  local rc="$HOME/.bashrc"
+  if [ -f "$rc" ] && grep -qF "$AUTOSTART_BEGIN" "$rc"; then
+    sed -i "/>>> voxpact autostart >>>/,/<<< voxpact autostart <<</d" "$rc"
+    say "autostart disabled"
+  else
+    say "autostart already disabled"
+  fi
+}
+
+cmd_help() {
+  cat <<'USAGE'
+voxpact — local process manager (dynamic free ports, two linked sites)
+
+  voxpact start            Start all built sites (creator -> 127.0.0.1, brand -> localhost)
+  voxpact stop             Stop all sites
+  voxpact restart          Stop, then start (fresh free ports)
+  voxpact status           Show state, PID and URL of each site
+  voxpact logs [site]      Follow logs (creator | brand | all)
+  voxpact enable           Auto-run 'voxpact start' when a WSL shell opens
+  voxpact disable          Remove the autostart hook
+  voxpact help             This help
+
+Ports are allocated dynamically at every start; start/restart/status print the URLs.
+Request logs (conformance proof artifacts): .dev/logs/<site>.requests.jsonl
+USAGE
+}
+
+case "${1:-help}" in
+  start) cmd_start;;
+  stop) cmd_stop;;
+  restart) cmd_stop; cmd_start;;
+  status) cmd_status;;
+  logs) shift; cmd_logs "${1:-all}";;
+  enable) cmd_enable;;
+  disable) cmd_disable;;
+  help|-h|--help) cmd_help;;
+  *) err "unknown command: $1"; cmd_help; exit 1;;
+esac

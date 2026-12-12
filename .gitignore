@@ -6,6 +6,9 @@ coverage/
 # Reference clone (fetch separately; see README)
 vendor/
 
+# Local runtime state (dev servers, logs, pidfiles, overlays)
+.dev/
+
 # Environment & logs
 .env*
 !.env.example
